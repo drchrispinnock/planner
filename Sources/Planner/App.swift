@@ -29,6 +29,14 @@ struct PlanDocument: FileDocument {
 
 @main
 struct PlannerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    init() {
+        // Keep windows on quit and restore them on launch, whatever the system-wide
+        // "Close windows when quitting an application" setting says.
+        UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": true])
+    }
+
     private let updaterController = SPUStandardUpdaterController(
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
     )
@@ -121,5 +129,42 @@ struct CheckForUpdatesView: View {
     var body: some View {
         Button("Check for Updates…", action: updater.checkForUpdates)
             .disabled(!model.canCheckForUpdates)
+    }
+}
+
+// MARK: - Reopen last plans
+
+/// Remembers which plan files were open at quit and reopens any that
+/// window restoration did not bring back.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let openFilesKey = "OpenPlanFiles"
+
+    private var savedURLs: [URL] {
+        (UserDefaults.standard.stringArray(forKey: Self.openFilesKey) ?? [])
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        // We are about to reopen the last plans: skip the Open panel / blank document.
+        savedURLs.isEmpty
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let urls = savedURLs
+        guard !urls.isEmpty else { return }
+        // Give window restoration a moment, then open whatever is still missing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            let controller = NSDocumentController.shared
+            let open = Set(controller.documents.compactMap { $0.fileURL?.standardizedFileURL })
+            for url in urls where !open.contains(url.standardizedFileURL) {
+                controller.openDocument(withContentsOf: url, display: true) { _, _, _ in }
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        let paths = NSDocumentController.shared.documents.compactMap { $0.fileURL?.path }
+        UserDefaults.standard.set(paths, forKey: Self.openFilesKey)
     }
 }

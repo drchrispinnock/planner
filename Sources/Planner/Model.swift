@@ -338,8 +338,10 @@ struct Plan: Codable {
                 at = i + 1
                 t.level = tasks[i].level + 1
             } else {
+                // Next line at the same indent, assumed to follow on from this task.
                 at = subtreeEnd(i)
                 t.level = tasks[i].level
+                t.dependencies = [id]
             }
             if let s = schedule[id] { t.start = s.start }
         } else if let last = tasks.last, let s = schedule[last.id] {
@@ -347,6 +349,40 @@ struct Plan: Codable {
         }
         tasks.insert(t, at: at)
         return t.id
+    }
+
+    /// Moves a task (with its subtree) before or after a target row.
+    /// "After" an expanded group means: first task inside it.
+    mutating func move(_ id: UUID, to target: UUID, after: Bool) {
+        guard id != target, let i = index(of: id), let t = index(of: target) else { return }
+        let end = subtreeEnd(i)
+        if t > i && t < end { return }   // can't drop into its own subtree
+        var block = Array(tasks[i..<end])
+        tasks.removeSubrange(i..<end)
+        guard let t2 = index(of: target) else { tasks.insert(contentsOf: block, at: i); return }
+        let insertAt: Int, level: Int
+        if after {
+            if isGroup(t2) && !tasks[t2].collapsed {
+                insertAt = t2 + 1; level = tasks[t2].level + 1
+            } else {
+                insertAt = subtreeEnd(t2); level = tasks[t2].level
+            }
+        } else {
+            insertAt = t2; level = tasks[t2].level
+        }
+        let delta = level - block[0].level
+        for k in block.indices { block[k].level += delta }
+        tasks.insert(contentsOf: block, at: insertAt)
+    }
+
+    mutating func moveToEnd(_ id: UUID) {
+        guard let i = index(of: id) else { return }
+        let end = subtreeEnd(i)
+        var block = Array(tasks[i..<end])
+        tasks.removeSubrange(i..<end)
+        let delta = -block[0].level
+        for k in block.indices { block[k].level += delta }
+        tasks.append(contentsOf: block)
     }
 
     /// Deletes a task and its subtree. Returns the id that should be selected next.

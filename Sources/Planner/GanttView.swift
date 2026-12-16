@@ -33,6 +33,8 @@ struct PlanGridView: View {
     let actions: RowActions
 
     @State private var pinned: CGPoint = .zero
+    @State private var dragging: UUID?
+    @State private var drop: DropSpot?
     @State private var viewport: CGSize = .zero
 
     var body: some View {
@@ -58,12 +60,21 @@ struct PlanGridView: View {
                             depsText: plan.dependencyText(for: row.task),
                             isSelected: selection == row.id,
                             wantsFocus: focusRequest == row.id,
-                            actions: actions
+                            actions: actions,
+                            dragging: $dragging,
+                            drop: $drop
                         )
                     }
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { NSApp.keyWindow?.makeFirstResponder(nil) }
+                        .overlay(alignment: .top) {
+                            if let d = drop, d.id == nil { DropLine(level: 0) }
+                        }
+                        .onDrop(of: [.text], delegate: RowDropDelegate(target: nil, dragging: $dragging, drop: $drop) { moved, _ in
+                            actions.plan.wrappedValue.moveToEnd(moved)
+                            actions.select(moved)
+                        })
                 }
                 .frame(width: Dim.tableWidth, height: bodyH, alignment: .top)
                 .background(background)

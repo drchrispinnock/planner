@@ -229,6 +229,8 @@ struct TaskTableRow: View {
     let isSelected: Bool
     let wantsFocus: Bool
     let actions: RowActions
+    @Binding var dragging: UUID?
+    @Binding var drop: DropSpot?
 
     private var id: UUID { row.id }
 
@@ -237,7 +239,20 @@ struct TaskTableRow: View {
             Text("\(row.index + 1)")
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.tertiary)
-                .frame(width: Dim.numW)
+                .frame(width: Dim.numW, height: Dim.rowHeight)
+                .contentShape(Rectangle())
+                .onHover { $0 ? NSCursor.openHand.push() : NSCursor.pop() }
+                .onDrag {
+                    dragging = id
+                    actions.select(id)
+                    return NSItemProvider(object: id.uuidString as NSString)
+                } preview: {
+                    Label(row.task.name.isEmpty ? "Task \(row.index + 1)" : row.task.name,
+                          systemImage: "line.3.horizontal")
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .help("Drag to reorder")
 
             HStack(spacing: 2) {
                 Color.clear.frame(width: CGFloat(row.task.level) * Dim.indent, height: 1)
@@ -296,8 +311,18 @@ struct TaskTableRow: View {
         .frame(width: Dim.tableWidth, height: Dim.rowHeight, alignment: .leading)
         .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(.separator.opacity(0.5)).frame(height: 0.5) }
+        .overlay(alignment: drop?.after == true ? .bottom : .top) {
+            if let d = drop, d.id == id {
+                let deeper = d.after && row.isGroup && !row.task.collapsed
+                DropLine(level: row.task.level + (deeper ? 1 : 0))
+            }
+        }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { actions.select(id) })
+        .onDrop(of: [.text], delegate: RowDropDelegate(target: id, dragging: $dragging, drop: $drop) { moved, after in
+            actions.plan.wrappedValue.move(moved, to: id, after: after)
+            actions.select(moved)
+        })
     }
 
     @ViewBuilder
@@ -330,6 +355,58 @@ struct TaskTableRow: View {
     }
 
     private func format(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(0...2))) }
+}
+
+// MARK: - Drag and drop
+
+/// Where a dragged row will land: before/after a row, or at the end (id nil).
+struct DropSpot: Equatable {
+    var id: UUID?
+    var after: Bool
+}
+
+struct DropLine: View {
+    let level: Int
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle().stroke(Color.accentColor, lineWidth: 2).frame(width: 7, height: 7)
+            Rectangle().fill(Color.accentColor).frame(height: 2)
+        }
+        .padding(.leading, Dim.numW + 4 + CGFloat(level) * Dim.indent + 14)
+        .offset(y: 0)
+        .allowsHitTesting(false)
+    }
+}
+
+struct RowDropDelegate: DropDelegate {
+    let target: UUID?
+    @Binding var dragging: UUID?
+    @Binding var drop: DropSpot?
+    let perform: (_ moved: UUID, _ after: Bool) -> Void
+
+    private func spot(_ info: DropInfo) -> DropSpot {
+        DropSpot(id: target, after: target != nil && info.location.y > Dim.rowHeight / 2)
+    }
+
+    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let s = spot(info)
+        if drop != s { drop = s }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if drop?.id == target { drop = nil }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let s = spot(info)
+        defer { drop = nil; dragging = nil }
+        guard let moved = dragging else { return false }
+        perform(moved, s.after)
+        return true
+    }
 }
 
 /// A plain text field that edits locally and commits on Return or when focus leaves.
