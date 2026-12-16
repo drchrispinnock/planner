@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Sparkle
 
 extension UTType {
     static let plannerPlan = UTType(exportedAs: "local.planner.plan")
@@ -28,12 +29,21 @@ struct PlanDocument: FileDocument {
 
 @main
 struct PlannerApp: App {
+    private let updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
+
     var body: some Scene {
         DocumentGroup(newDocument: PlanDocument()) { file in
             ContentView(document: file.$document)
         }
         .defaultSize(width: 1500, height: 800)
-        .commands { PlanCommands() }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesView(updater: updaterController.updater)
+            }
+            PlanCommands()
+        }
     }
 }
 
@@ -86,5 +96,30 @@ struct PlanCommands: Commands {
             Button("Expand All Groups") { actions?.expandAll() }
                 .disabled(actions == nil)
         }
+    }
+}
+
+// MARK: - Updates (Sparkle)
+
+/// Publishes whether a check for updates can start, for the menu item's enabled state.
+final class UpdaterViewModel: ObservableObject {
+    @Published var canCheckForUpdates = false
+    init(updater: SPUUpdater) {
+        updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheckForUpdates)
+    }
+}
+
+struct CheckForUpdatesView: View {
+    @ObservedObject private var model: UpdaterViewModel
+    private let updater: SPUUpdater
+
+    init(updater: SPUUpdater) {
+        self.updater = updater
+        model = UpdaterViewModel(updater: updater)
+    }
+
+    var body: some View {
+        Button("Check for Updates…", action: updater.checkForUpdates)
+            .disabled(!model.canCheckForUpdates)
     }
 }

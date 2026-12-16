@@ -14,6 +14,9 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>SUFeedURL</key><string>https://raw.githubusercontent.com/drchrispinnock/planner/main/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>0f0hZjGzTcZjUU8tuEiB8ucghrYeQqFlDqiDsCgQUaY=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
