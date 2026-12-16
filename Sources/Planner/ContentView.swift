@@ -1,0 +1,451 @@
+import SwiftUI
+import AppKit
+
+enum Dim {
+    static let rowHeight: CGFloat = 26
+    static let headerHeight: CGFloat = 44
+    static let numW: CGFloat = 36
+    static let nameW: CGFloat = 230
+    static let dateW: CGFloat = 112
+    static let effortW: CGFloat = 58
+    static let depsW: CGFloat = 86
+    static let indent: CGFloat = 16
+    static var tableWidth: CGFloat { numW + nameW + dateW * 2 + effortW + depsW }
+}
+
+/// A row as displayed: a visible task plus derived info.
+struct RowInfo: Identifiable {
+    let index: Int
+    let task: PlanTask
+    let isGroup: Bool
+    var id: UUID { task.id }
+}
+
+/// What rows need to change the plan. Built by ContentView.
+struct RowActions {
+    var plan: Binding<Plan>
+    var select: (UUID) -> Void
+    var focus: (UUID?) -> Void
+    var indent: (UUID) -> Void
+    var outdent: (UUID) -> Void
+    var addAfter: (UUID) -> Void
+    var focusNeighbour: (UUID, _ up: Bool) -> Void
+    var openCalendar: () -> Void
+
+    func nameBinding(_ id: UUID) -> Binding<String> {
+        Binding(
+            get: { plan.wrappedValue.index(of: id).map { plan.wrappedValue.tasks[$0].name } ?? "" },
+            set: { v in if let i = plan.wrappedValue.index(of: id) { plan.wrappedValue.tasks[i].name = v } }
+        )
+    }
+}
+
+struct ContentView: View {
+    @Binding var document: PlanDocument
+    @State private var selection: UUID?
+    @State private var focusRequest: UUID?
+    @State private var showCalendar = false
+    @AppStorage("dayWidth") private var dayWidth: Double = 18
+
+    var body: some View {
+        let plan = document.plan
+        let schedule = plan.computeSchedule()
+        VStack(spacing: 0) {
+            PlanGridView(
+                plan: plan,
+                schedule: schedule,
+                dayWidth: CGFloat(dayWidth),
+                selection: selection,
+                focusRequest: focusRequest,
+                actions: rowActions
+            )
+            Divider()
+            StatusBar(plan: plan, schedule: schedule)
+        }
+        .frame(minWidth: 900, minHeight: 360)
+        .toolbar { toolbar }
+        .focusedSceneValue(\.planActions, menuActions)
+        .sheet(isPresented: $showCalendar) {
+            CalendarSettingsView(plan: $document.plan)
+        }
+    }
+
+    // MARK: Actions
+
+    private var rowActions: RowActions {
+        RowActions(
+            plan: $document.plan,
+            select: { selection = $0 },
+            focus: { focusRequest = $0 },
+            indent: { indent($0) },
+            outdent: { outdent($0) },
+            addAfter: { addTask(after: $0) },
+            focusNeighbour: { id, up in
+                let vis = document.plan.visibleIndices().map { document.plan.tasks[$0].id }
+                guard let k = vis.firstIndex(of: id) else { return }
+                let n = up ? k - 1 : k + 1
+                if vis.indices.contains(n) { focusRequest = vis[n] }
+            },
+            openCalendar: { showCalendar = true }
+        )
+    }
+
+    private var menuActions: PlanActions {
+        PlanActions(
+            add: { addTask(after: selection) },
+            delete: deleteSelected,
+            indent: { if let s = selection { indent(s) } },
+            outdent: { if let s = selection { outdent(s) } },
+            moveUp: { if let s = selection { document.plan.moveUp(s); focusRequest = s } },
+            moveDown: { if let s = selection { document.plan.moveDown(s); focusRequest = s } },
+            collapseAll: { document.plan.setAllCollapsed(true) },
+            expandAll: { document.plan.setAllCollapsed(false) },
+            hasSelection: selection != nil
+        )
+    }
+
+    private func addTask(after id: UUID?) {
+        let sched = document.plan.computeSchedule()
+        let new = document.plan.addTask(after: id, schedule: sched)
+        selection = new
+        focusRequest = new
+    }
+
+    private func deleteSelected() {
+        guard let s = selection else { return }
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        selection = document.plan.delete(s)
+    }
+
+    private func indent(_ id: UUID) {
+        document.plan.indent(id)
+        selection = id
+        focusRequest = id
+    }
+
+    private func outdent(_ id: UUID) {
+        document.plan.outdent(id)
+        selection = id
+        focusRequest = id
+    }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup {
+            Button { addTask(after: selection) } label: { Label("Add Task", systemImage: "plus") }
+                .help("Add task (⌘↩)")
+            Button(action: deleteSelected) { Label("Delete", systemImage: "trash") }
+                .help("Delete task and its subtasks (⌘⌫)")
+                .disabled(selection == nil)
+        }
+        ToolbarItemGroup {
+            Button { menuActions.outdent() } label: { Label("Outdent", systemImage: "decrease.indent") }
+                .help("Outdent (⇧Tab or ⌘[)")
+                .disabled(selection == nil)
+            Button { menuActions.indent() } label: { Label("Indent", systemImage: "increase.indent") }
+                .help("Indent into group (Tab or ⌘])")
+                .disabled(selection == nil)
+            Button { menuActions.moveUp() } label: { Label("Move Up", systemImage: "arrow.up") }
+                .help("Move up (⌥⌘↑)")
+                .disabled(selection == nil)
+            Button { menuActions.moveDown() } label: { Label("Move Down", systemImage: "arrow.down") }
+                .help("Move down (⌥⌘↓)")
+                .disabled(selection == nil)
+        }
+        ToolbarItemGroup {
+            Button { showCalendar = true } label: {
+                Label("Calendar", systemImage: "calendar.badge.clock")
+            }
+            .help("Working days, holidays and other exceptions")
+            HStack(spacing: 4) {
+                Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
+                Slider(value: $dayWidth, in: 6...44).frame(width: 110)
+                Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
+            }
+            .help("Zoom the chart")
+        }
+    }
+}
+
+// MARK: - Status bar
+
+struct StatusBar: View {
+    let plan: Plan
+    let schedule: ScheduleResult
+
+    var body: some View {
+        let leaves = plan.tasks.indices.filter { !plan.isGroup($0) }
+        let effort = leaves.reduce(0.0) { $0 + max(0, plan.tasks[$1].effort) }
+        let starts = schedule.items.values.map(\.start)
+        let ends = schedule.items.values.map(\.end)
+        HStack(spacing: 6) {
+            Text("\(leaves.count) task\(leaves.count == 1 ? "" : "s")")
+            Text("·")
+            Text("\(effort.formatted()) days effort")
+            if let s = starts.min(), let e = ends.max() {
+                Text("·")
+                let weeks = Int((Double(e.ordinal - s.ordinal + 1) / 7).rounded(.up))
+                Text("\(s.medium) – \(e.medium)  (\(weeks) week\(weeks == 1 ? "" : "s"))")
+            }
+            Spacer()
+            Text("Working: \(plan.calendar.weekdaySummary)\(plan.exceptions.isEmpty ? "" : " + \(plan.exceptions.count) exception\(plan.exceptions.count == 1 ? "" : "s")")")
+            if !schedule.cycles.isEmpty {
+                Label("Circular dependency", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+    }
+}
+
+// MARK: - Table side
+
+struct TableHeader: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("#").frame(width: Dim.numW)
+            Text("Task").frame(width: Dim.nameW, alignment: .leading).padding(.leading, 4)
+            Text("Start").frame(width: Dim.dateW, alignment: .leading)
+            Text("End").frame(width: Dim.dateW, alignment: .leading)
+            Text("Effort").frame(width: Dim.effortW, alignment: .trailing).padding(.trailing, 10)
+            Text("Depends on").frame(width: Dim.depsW, alignment: .leading).padding(.leading, 4)
+        }
+        .font(.callout.weight(.medium))
+        .foregroundStyle(.secondary)
+        .frame(width: Dim.tableWidth, height: Dim.headerHeight, alignment: .bottomLeading)
+        .padding(.bottom, 6)
+    }
+}
+
+struct TaskTableRow: View {
+    let row: RowInfo
+    let sched: TaskSchedule?
+    let depsText: String
+    let isSelected: Bool
+    let wantsFocus: Bool
+    let actions: RowActions
+
+    private var id: UUID { row.id }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("\(row.index + 1)")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .frame(width: Dim.numW)
+
+            HStack(spacing: 2) {
+                Color.clear.frame(width: CGFloat(row.task.level) * Dim.indent, height: 1)
+                if row.isGroup {
+                    Button { actions.plan.wrappedValue.toggleCollapsed(id) } label: {
+                        Image(systemName: row.task.collapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 14, height: 1)
+                }
+                NameField(
+                    text: actions.nameBinding(id),
+                    isBold: row.isGroup,
+                    wantsFocus: wantsFocus,
+                    onFocus: { actions.select(id) },
+                    onFocusGranted: { actions.focus(nil) },
+                    onTab: { shift in shift ? actions.outdent(id) : actions.indent(id) },
+                    onReturn: { actions.addAfter(id) },
+                    onArrow: { up in actions.focusNeighbour(id, up) }
+                )
+            }
+            .frame(width: Dim.nameW, alignment: .leading)
+            .padding(.leading, 4)
+
+            dateCell(start: true).frame(width: Dim.dateW, alignment: .leading)
+            dateCell(start: false).frame(width: Dim.dateW, alignment: .leading)
+
+            Group {
+                if row.isGroup {
+                    Text(format(sched?.effort ?? 0)).fontWeight(.semibold)
+                } else {
+                    CommitField(value: format(row.task.effort), alignment: .trailing, onFocus: { actions.select(id) }) {
+                        actions.plan.wrappedValue.setEffort(id, text: $0)
+                        let p = actions.plan.wrappedValue
+                        return p.index(of: id).map { format(p.tasks[$0].effort) } ?? $0
+                    }
+                }
+            }
+            .monospacedDigit()
+            .frame(width: Dim.effortW - 10, alignment: .trailing)
+            .padding(.trailing, 10)
+
+            CommitField(value: depsText, alignment: .leading, onFocus: { actions.select(id) }) {
+                actions.plan.wrappedValue.setDependencies(id, text: $0)
+                let p = actions.plan.wrappedValue
+                return p.index(of: id).map { p.dependencyText(for: p.tasks[$0]) } ?? $0
+            }
+            .frame(width: Dim.depsW - 8, alignment: .leading)
+            .padding(.leading, 4)
+        }
+        .frame(width: Dim.tableWidth, height: Dim.rowHeight, alignment: .leading)
+        .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+        .overlay(alignment: .bottom) { Rectangle().fill(.separator.opacity(0.5)).frame(height: 0.5) }
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { actions.select(id) })
+    }
+
+    @ViewBuilder
+    private func dateCell(start: Bool) -> some View {
+        if let s = sched {
+            let day = start ? s.start : s.end
+            if row.isGroup {
+                Text(day.date, format: .dateTime.day().month(.abbreviated).year(.twoDigits))
+                    .fontWeight(.semibold)
+            } else {
+                DatePicker("", selection: Binding(
+                    get: { day.date },
+                    set: { d in
+                        let newDay = Day(date: d)
+                        if start {
+                            actions.plan.wrappedValue.setStart(id, newDay)
+                        } else {
+                            let sch = actions.plan.wrappedValue.computeSchedule()
+                            actions.plan.wrappedValue.setEnd(id, newDay, schedule: sch)
+                        }
+                    }
+                ), displayedComponents: .date)
+                .labelsHidden()
+                .datePickerStyle(.field)
+                .controlSize(.small)
+                .foregroundStyle(start && s.pushedByDependency ? Color.secondary : Color.primary)
+                .help(start && s.pushedByDependency ? "Start set by dependencies" : "")
+            }
+        }
+    }
+
+    private func format(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(0...2))) }
+}
+
+/// A plain text field that edits locally and commits on Return or when focus leaves.
+struct CommitField: View {
+    let value: String
+    var alignment: TextAlignment = .leading
+    var onFocus: () -> Void = {}
+    /// Applies the text and returns the value to display afterwards.
+    let commit: (String) -> String
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: $text)
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(alignment)
+            .focused($focused)
+            .onAppear { text = value }
+            .onChange(of: value) { _, v in text = v }
+            .onChange(of: focused) { _, f in
+                if f { onFocus() } else { text = commit(text) }
+            }
+            .onSubmit { text = commit(text) }
+    }
+}
+
+// MARK: - Name field with outline keys
+
+final class FocusAwareTextField: NSTextField {
+    var onBecomeFirstResponder: (() -> Void)?
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onBecomeFirstResponder?() }
+        return ok
+    }
+}
+
+/// An AppKit text field so Tab / Shift-Tab / Return / arrows can drive the outline.
+struct NameField: NSViewRepresentable {
+    @Binding var text: String
+    var isBold: Bool
+    var wantsFocus: Bool
+    var onFocus: () -> Void
+    var onFocusGranted: () -> Void
+    var onTab: (_ shift: Bool) -> Void
+    var onReturn: () -> Void
+    var onArrow: (_ up: Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> FocusAwareTextField {
+        let f = FocusAwareTextField()
+        f.isBordered = false
+        f.isBezeled = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.placeholderString = "New task"
+        f.lineBreakMode = .byTruncatingTail
+        f.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        f.cell?.wraps = false
+        f.delegate = context.coordinator
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        f.stringValue = text
+        return f
+    }
+
+    func updateNSView(_ f: FocusAwareTextField, context: Context) {
+        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        f.onBecomeFirstResponder = { coordinator.parent.onFocus() }
+        if f.currentEditor() == nil, f.stringValue != text { f.stringValue = text }
+        let font = isBold
+            ? NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            : NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        if f.font != font { f.font = font }
+        if wantsFocus { Self.grabFocus(f, attempts: 6, done: onFocusGranted) }
+    }
+
+    private static func grabFocus(_ f: NSTextField, attempts: Int, done: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+            if f.currentEditor() != nil { done(); return }
+            if let w = f.window {
+                w.makeFirstResponder(f)
+                if let ed = f.currentEditor() {
+                    ed.selectedRange = NSRange(location: (f.stringValue as NSString).length, length: 0)
+                }
+                done()
+            } else if attempts > 0 {
+                grabFocus(f, attempts: attempts - 1, done: done)
+            } else {
+                done()
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NameField
+        init(_ parent: NameField) { self.parent = parent }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let f = obj.object as? NSTextField else { return }
+            parent.text = f.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+            switch sel {
+            case #selector(NSResponder.insertTab(_:)): parent.onTab(false); return true
+            case #selector(NSResponder.insertBacktab(_:)): parent.onTab(true); return true
+            case #selector(NSResponder.insertNewline(_:)): parent.onReturn(); return true
+            case #selector(NSResponder.moveUp(_:)): parent.onArrow(true); return true
+            case #selector(NSResponder.moveDown(_:)): parent.onArrow(false); return true
+            default: return false
+            }
+        }
+    }
+}
