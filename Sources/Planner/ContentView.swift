@@ -5,12 +5,13 @@ enum Dim {
     static let rowHeight: CGFloat = 26
     static let headerHeight: CGFloat = 44
     static let numW: CGFloat = 36
+    static let pctW: CGFloat = 58
     static let nameW: CGFloat = 230
     static let dateW: CGFloat = 112
     static let effortW: CGFloat = 58
     static let depsW: CGFloat = 86
     static let indent: CGFloat = 16
-    static var tableWidth: CGFloat { numW + nameW + dateW * 2 + effortW + depsW }
+    static var tableWidth: CGFloat { numW + nameW + dateW * 2 + effortW + pctW + depsW }
 }
 
 /// A row as displayed: a visible task plus derived info.
@@ -29,6 +30,8 @@ struct RowActions {
     var indent: (UUID) -> Void
     var outdent: (UUID) -> Void
     var addAfter: (UUID) -> Void
+    var insertBefore: (UUID) -> Void
+    var delete: (UUID) -> Void
     var focusNeighbour: (UUID, _ up: Bool) -> Void
     var openCalendar: () -> Void
 
@@ -42,6 +45,7 @@ struct RowActions {
 
 struct ContentView: View {
     @Binding var document: PlanDocument
+    var fileURL: URL? = nil
     @State private var selection: UUID?
     @State private var focusRequest: UUID?
     @State private var showCalendar = false
@@ -62,6 +66,18 @@ struct ContentView: View {
             Divider()
             StatusBar(plan: plan, schedule: schedule)
         }
+        .overlay {
+            if plan.tasks.isEmpty {
+                ContentUnavailableView {
+                    Label("No Tasks Yet", systemImage: "chart.bar.doc.horizontal")
+                } description: {
+                    Text("Add a task, then press Return to add the next one. Tab indents a task into a group.")
+                } actions: {
+                    Button("Add First Task") { addTask(after: nil) }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
         .frame(minWidth: 900, minHeight: 360)
         .toolbar { toolbar }
         .focusedSceneValue(\.planActions, menuActions)
@@ -80,6 +96,8 @@ struct ContentView: View {
             indent: { indent($0) },
             outdent: { outdent($0) },
             addAfter: { addTask(after: $0) },
+            insertBefore: { insertTask(before: $0) },
+            delete: { id in selection = id; deleteSelected() },
             focusNeighbour: { id, up in
                 let vis = document.plan.visibleIndices().map { document.plan.tasks[$0].id }
                 guard let k = vis.firstIndex(of: id) else { return }
@@ -93,11 +111,16 @@ struct ContentView: View {
     private var menuActions: PlanActions {
         PlanActions(
             add: { addTask(after: selection) },
+            insert: { insertTask(before: selection) },
+            print: printPlan,
             delete: deleteSelected,
             indent: { if let s = selection { indent(s) } },
             outdent: { if let s = selection { outdent(s) } },
             moveUp: { if let s = selection { document.plan.moveUp(s); focusRequest = s } },
             moveDown: { if let s = selection { document.plan.moveDown(s); focusRequest = s } },
+            setProgress: { pct in
+                if let s = selection { document.plan.setPercentComplete(s, pct) }
+            },
             collapseAll: { document.plan.setAllCollapsed(true) },
             expandAll: { document.plan.setAllCollapsed(false) },
             hasSelection: selection != nil
@@ -109,6 +132,21 @@ struct ContentView: View {
         let new = document.plan.addTask(after: id, schedule: sched)
         selection = new
         focusRequest = new
+    }
+
+    private func insertTask(before id: UUID?) {
+        let sched = document.plan.computeSchedule()
+        let new = document.plan.insertTask(before: id, schedule: sched)
+        selection = new
+        focusRequest = new
+    }
+
+    private func printPlan() {
+        PlanPrinter.print(plan: document.plan, title: title)
+    }
+
+    private var title: String {
+        fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled Plan"
     }
 
     private func deleteSelected() {
@@ -134,8 +172,12 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup {
+            Button { insertTask(before: selection) } label: {
+                Label("Insert Task", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            .help("Insert a task above the selected one (⇧⌘↩)")
             Button { addTask(after: selection) } label: { Label("Add Task", systemImage: "plus") }
-                .help("Add task (⌘↩)")
+                .help("Add a task below the selected one (⌘↩)")
             Button(action: deleteSelected) { Label("Delete", systemImage: "trash") }
                 .help("Delete task and its subtasks (⌘⌫)")
                 .disabled(selection == nil)
@@ -184,6 +226,11 @@ struct StatusBar: View {
             Text("\(leaves.count) task\(leaves.count == 1 ? "" : "s")")
             Text("·")
             Text("\(effort.formatted()) days effort")
+            if effort > 0 {
+                let doneEffort = leaves.reduce(0.0) { $0 + max(0, plan.tasks[$1].effort) * plan.tasks[$1].percentComplete / 100 }
+                Text("·")
+                Text("\(Int((doneEffort / effort * 100).rounded()))% complete")
+            }
             if let s = starts.min(), let e = ends.max() {
                 Text("·")
                 let weeks = Int((Double(e.ordinal - s.ordinal + 1) / 7).rounded(.up))
@@ -213,6 +260,7 @@ struct TableHeader: View {
             Text("Start").frame(width: Dim.dateW, alignment: .leading)
             Text("End").frame(width: Dim.dateW, alignment: .leading)
             Text("Effort").frame(width: Dim.effortW, alignment: .trailing).padding(.trailing, 10)
+            Text("% Done").frame(width: Dim.pctW - 10, alignment: .trailing).padding(.trailing, 10)
             Text("Depends on").frame(width: Dim.depsW, alignment: .leading).padding(.leading, 4)
         }
         .font(.callout.weight(.medium))
@@ -300,6 +348,23 @@ struct TaskTableRow: View {
             .frame(width: Dim.effortW - 10, alignment: .trailing)
             .padding(.trailing, 10)
 
+            Group {
+                if row.isGroup {
+                    Text(percentText(sched?.progress ?? 0)).fontWeight(.semibold)
+                } else {
+                    CommitField(value: percentText(row.task.percentComplete / 100), alignment: .trailing,
+                                onFocus: { actions.select(id) }) {
+                        actions.plan.wrappedValue.setPercentComplete(id, text: $0)
+                        let p = actions.plan.wrappedValue
+                        return p.index(of: id).map { percentText(p.tasks[$0].percentComplete / 100) } ?? $0
+                    }
+                }
+            }
+            .monospacedDigit()
+            .foregroundStyle((sched?.progress ?? 0) >= 1 ? Color.secondary : Color.primary)
+            .frame(width: Dim.pctW - 10, alignment: .trailing)
+            .padding(.trailing, 10)
+
             CommitField(value: depsText, alignment: .leading, onFocus: { actions.select(id) }) {
                 actions.plan.wrappedValue.setDependencies(id, text: $0)
                 let p = actions.plan.wrappedValue
@@ -319,6 +384,20 @@ struct TaskTableRow: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { actions.select(id) })
+        .contextMenu {
+            Button("Insert Task Above") { actions.insertBefore(id) }
+            Button("Add Task Below") { actions.addAfter(id) }
+            Divider()
+            Button("Indent") { actions.indent(id) }
+            Button("Outdent") { actions.outdent(id) }
+            Menu("Progress") {
+                ForEach([0.0, 25, 50, 75, 100], id: \.self) { pct in
+                    Button("\(Int(pct))% Complete") { actions.plan.wrappedValue.setPercentComplete(id, pct) }
+                }
+            }
+            Divider()
+            Button("Delete Task", role: .destructive) { actions.delete(id) }
+        }
         .onDrop(of: [.text], delegate: RowDropDelegate(target: id, dragging: $dragging, drop: $drop) { moved, after in
             actions.plan.wrappedValue.move(moved, to: id, after: after)
             actions.select(moved)
@@ -353,6 +432,8 @@ struct TaskTableRow: View {
             }
         }
     }
+
+    private func percentText(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
 
     private func format(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(0...2))) }
 }
@@ -480,11 +561,11 @@ struct NameField: NSViewRepresentable {
         context.coordinator.parent = self
         let coordinator = context.coordinator
         f.onBecomeFirstResponder = { coordinator.parent.onFocus() }
-        if f.currentEditor() == nil, f.stringValue != text { f.stringValue = text }
         let font = isBold
             ? NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
             : NSFont.systemFont(ofSize: NSFont.systemFontSize)
         if f.font != font { f.font = font }
+        if f.currentEditor() == nil, f.stringValue != text { f.stringValue = text }
         if wantsFocus { Self.grabFocus(f, attempts: 6, done: onFocusGranted) }
     }
 

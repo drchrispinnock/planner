@@ -11,7 +11,7 @@ struct PlanDocument: FileDocument {
 
     static var readableContentTypes: [UTType] { [.plannerPlan] }
 
-    init(plan: Plan = .sample()) { self.plan = plan }
+    init(plan: Plan = Plan()) { self.plan = plan }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else {
@@ -43,7 +43,7 @@ struct PlannerApp: App {
 
     var body: some Scene {
         DocumentGroup(newDocument: PlanDocument()) { file in
-            ContentView(document: file.$document)
+            ContentView(document: file.$document, fileURL: file.fileURL)
         }
         .defaultSize(width: 1500, height: 800)
         .commands {
@@ -59,11 +59,14 @@ struct PlannerApp: App {
 
 struct PlanActions {
     var add: () -> Void
+    var insert: () -> Void
+    var print: () -> Void
     var delete: () -> Void
     var indent: () -> Void
     var outdent: () -> Void
     var moveUp: () -> Void
     var moveDown: () -> Void
+    var setProgress: (Double) -> Void
     var collapseAll: () -> Void
     var expandAll: () -> Void
     var hasSelection: Bool
@@ -77,8 +80,18 @@ struct PlanCommands: Commands {
     @FocusedValue(\.planActions) private var actions
 
     var body: some Commands {
+        CommandGroup(replacing: .printItem) {
+            Button("Page Setup…") { NSApp.runPageLayout(nil) }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Print…") { actions?.print() }
+                .keyboardShortcut("p", modifiers: .command)
+                .disabled(actions == nil)
+        }
         CommandMenu("Task") {
-            Button("New Task") { actions?.add() }
+            Button("Insert Task Above") { actions?.insert() }
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            Button("Add Task Below") { actions?.add() }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(actions == nil)
             Button("Delete Task") { actions?.delete() }
@@ -91,6 +104,13 @@ struct PlanCommands: Commands {
             Button("Outdent") { actions?.outdent() }
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(actions?.hasSelection != true)
+            Divider()
+            Menu("Progress") {
+                ForEach([0.0, 25, 50, 75, 100], id: \.self) { pct in
+                    Button("\(Int(pct))% Complete") { actions?.setProgress(pct) }
+                }
+            }
+            .disabled(actions?.hasSelection != true)
             Divider()
             Button("Move Up") { actions?.moveUp() }
                 .keyboardShortcut(.upArrow, modifiers: [.command, .option])
@@ -151,6 +171,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Gantt charts print best in landscape. Page Setup can change it.
+        let info = NSPrintInfo.shared
+        info.orientation = .landscape
+        info.topMargin = 30; info.bottomMargin = 30; info.leftMargin = 30; info.rightMargin = 30
+
         let urls = savedURLs
         guard !urls.isEmpty else { return }
         // Give window restoration a moment, then open whatever is still missing.

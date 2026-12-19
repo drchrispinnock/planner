@@ -84,6 +84,8 @@ struct PlanTask: Identifiable, Hashable, Codable {
     var dependencies: [UUID] = []
     var collapsed: Bool = false
     var notes: String = ""
+    /// 0…100, like Microsoft Project's % Complete.
+    var percentComplete: Double = 0
 }
 
 extension PlanTask {
@@ -97,6 +99,7 @@ extension PlanTask {
         dependencies = try c.decodeIfPresent([UUID].self, forKey: .dependencies) ?? []
         collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        percentComplete = min(100, max(0, try c.decodeIfPresent(Double.self, forKey: .percentComplete) ?? 0))
     }
 }
 
@@ -107,6 +110,8 @@ struct TaskSchedule: Hashable {
     var isGroup: Bool
     var isMilestone: Bool
     var pushedByDependency: Bool
+    /// 0…1. Leaves: % complete. Groups: effort-weighted roll-up of their children.
+    var progress: Double = 0
 }
 
 struct ScheduleResult {
@@ -266,23 +271,6 @@ struct Plan: Codable {
         }
     }
 
-    static func sample() -> Plan {
-        let monday = Day.today.mondayOnOrBefore
-        var p = Plan()
-        let outline = PlanTask(name: "Outline", level: 1, start: monday, effort: 3)
-        let research = PlanTask(name: "Research", level: 1, start: monday, effort: 5, dependencies: [outline.id])
-        let draft = PlanTask(name: "Draft", level: 1, start: monday, effort: 10, dependencies: [research.id])
-        let review = PlanTask(name: "Review", level: 1, start: monday, effort: 3, dependencies: [draft.id])
-        let done = PlanTask(name: "Done", level: 0, start: monday, effort: 0, dependencies: [review.id])
-        p.tasks = [
-            PlanTask(name: "Plan & research", level: 0, start: monday, effort: 0),
-            outline, research,
-            PlanTask(name: "Writing", level: 0, start: monday, effort: 0),
-            draft, review,
-            done,
-        ]
-        return p
-    }
 
     // MARK: Outline structure
 
@@ -385,6 +373,20 @@ struct Plan: Codable {
         tasks.append(contentsOf: block)
     }
 
+    /// Inserts a new, unlinked task directly above a row, at that row's indent
+    /// (like Microsoft Project's Insert key). With no row, inserts at the top.
+    mutating func insertTask(before id: UUID?, schedule: ScheduleResult) -> UUID {
+        var t = PlanTask(name: "", level: 0, start: calendar.nextWorkday(onOrAfter: .today), effort: 1)
+        var at = 0
+        if let id, let i = index(of: id) {
+            at = i
+            t.level = tasks[i].level
+            if let s = schedule[id] { t.start = s.start }
+        }
+        tasks.insert(t, at: at)
+        return t.id
+    }
+
     /// Deletes a task and its subtree. Returns the id that should be selected next.
     mutating func delete(_ id: UUID) -> UUID? {
         guard let i = index(of: id) else { return nil }
@@ -434,6 +436,19 @@ struct Plan: Codable {
         let block = Array(tasks[next..<nextEnd])
         tasks.removeSubrange(next..<nextEnd)
         tasks.insert(contentsOf: block, at: i)
+    }
+
+    /// Sets % complete (0…100). For a group, sets every task inside it.
+    mutating func setPercentComplete(_ id: UUID, _ pct: Double) {
+        guard let i = index(of: id) else { return }
+        let v = min(100, max(0, pct))
+        for k in i..<subtreeEnd(i) { tasks[k].percentComplete = v }
+    }
+
+    mutating func setPercentComplete(_ id: UUID, text: String) {
+        let cleaned = text.filter { "0123456789.".contains($0) }
+        guard let v = Double(cleaned) else { return }
+        setPercentComplete(id, v)
     }
 
     mutating func toggleCollapsed(_ id: UUID) {
@@ -502,15 +517,21 @@ private struct Scheduler {
         let r: TaskSchedule
         if plan.isGroup(i) {
             var start: Day?, end: Day?, effort = 0.0
+            var doneEffort = 0.0, count = 0.0, doneCount = 0.0
             let end_ = plan.subtreeEnd(i)
             for j in (i + 1)..<end_ where plan.tasks[j].level == t.level + 1 {
                 guard let c = schedule(j) else { continue }
                 start = min(start ?? c.start, c.start)
                 end = max(end ?? c.end, c.end)
                 effort += c.effort
+                doneEffort += c.effort * c.progress
+                count += 1
+                doneCount += c.progress
             }
             let s = start ?? t.start
-            r = TaskSchedule(start: s, end: end ?? s, effort: effort, isGroup: true, isMilestone: false, pushedByDependency: false)
+            let progress = effort > 0 ? doneEffort / effort : (count > 0 ? doneCount / count : 0)
+            r = TaskSchedule(start: s, end: end ?? s, effort: effort, isGroup: true, isMilestone: false,
+                             pushedByDependency: false, progress: progress)
         } else {
             var earliest = t.start
             var pushed = false
@@ -519,7 +540,8 @@ private struct Scheduler {
             let milestone = t.effort <= 0
             let duration = max(1, Int(t.effort.rounded(.up)))
             let e = milestone ? s : cal.addWorkdays(s, duration - 1)
-            r = TaskSchedule(start: s, end: e, effort: max(0, t.effort), isGroup: false, isMilestone: milestone, pushedByDependency: pushed)
+            r = TaskSchedule(start: s, end: e, effort: max(0, t.effort), isGroup: false, isMilestone: milestone, pushedByDependency: pushed,
+                             progress: t.percentComplete / 100)
         }
         result[t.id] = r
         return r

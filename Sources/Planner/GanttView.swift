@@ -7,6 +7,13 @@ struct GanttMetrics {
     let dayWidth: CGFloat
     let projectWeekStart: Day  // Monday of the earliest task: week 1
 
+    init(origin: Day, days: Int, dayWidth: CGFloat, projectWeekStart: Day) {
+        self.origin = origin
+        self.days = days
+        self.dayWidth = dayWidth
+        self.projectWeekStart = projectWeekStart
+    }
+
     init(schedule: ScheduleResult, dayWidth: CGFloat) {
         let today = Day.today
         let first = schedule.items.values.map(\.start).min() ?? today
@@ -280,21 +287,30 @@ struct GanttRow: View {
                 let x = metrics.x(s.start)
                 let w = metrics.x(s.end.adding(1)) - x
                 if s.isGroup {
-                    GroupBarShape()
+                    Rectangle()
                         .fill(Color.primary.opacity(0.75))
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(Color.accentColor).frame(width: w * s.progress)
+                        }
+                        .mask(GroupBarShape())
                         .frame(width: w, height: 12)
                         .offset(x: x, y: (Dim.rowHeight - 12) / 2)
                     label(x: x + w + 6, bold: true)
                 } else if s.isMilestone {
                     Diamond()
-                        .fill(Color.orange)
+                        .fill(s.progress < 1 && s.end < Day.today ? Color.red : Color.orange)
+                        .overlay {
+                            if s.progress >= 1 {
+                                Image(systemName: "checkmark").font(.system(size: 7, weight: .black)).foregroundStyle(.white)
+                            }
+                        }
                         .frame(width: 13, height: 13)
                         .offset(x: x - 6.5 + dragDX, y: (Dim.rowHeight - 13) / 2)
                         .gesture(moveGesture(s))
                         .onTapGesture { actions.select(row.id) }
                     label(x: x + 10 + dragDX, bold: false)
                 } else {
-                    taskBar(width: max(w + resizeDX, metrics.dayWidth * 0.5))
+                    taskBar(width: max(w + resizeDX, metrics.dayWidth * 0.5), color: barColor(s), progress: s.progress)
                         .gesture(moveGesture(s))
                         .offset(x: x + dragDX, y: (Dim.rowHeight - barHeight) / 2)
                     label(x: x + w + resizeDX + dragDX + 6, bold: false)
@@ -304,10 +320,23 @@ struct GanttRow: View {
         .frame(width: metrics.width, height: Dim.rowHeight, alignment: .topLeading)
     }
 
-    private func taskBar(width: CGFloat) -> some View {
+    /// Past its end date and not 100%: red. Otherwise the accent colour.
+    private func barColor(_ s: TaskSchedule) -> Color {
+        if s.progress < 1 && s.end < Day.today { return .red }
+        return .accentColor
+    }
+
+    private func taskBar(width: CGFloat, color: Color, progress: Double) -> some View {
         ZStack(alignment: .trailing) {
             RoundedRectangle(cornerRadius: 4)
-                .fill(Color.accentColor.gradient)
+                .fill(color.gradient)
+                .overlay(alignment: .leading) {
+                    // Progress line through the middle of the bar, as in Microsoft Project.
+                    Rectangle()
+                        .fill(Color.black.opacity(0.55))
+                        .frame(width: width * progress, height: 4)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 4))
             Rectangle()
                 .fill(Color.white.opacity(0.001))
                 .frame(width: 8)
@@ -359,6 +388,7 @@ struct DependencyArrows: View {
     let plan: Plan
     let schedule: ScheduleResult
     let metrics: GanttMetrics
+    var rowHeight: CGFloat = Dim.rowHeight
 
     var body: some View {
         Canvas { ctx, _ in
@@ -372,7 +402,7 @@ struct DependencyArrows: View {
                 }
             }
             let color = Color.secondary.opacity(0.8)
-            let h = Dim.rowHeight
+            let h = rowHeight
             for (r, row) in rows.enumerated() {
                 guard let succ = schedule[row.id] else { continue }
                 for dep in row.task.dependencies {
