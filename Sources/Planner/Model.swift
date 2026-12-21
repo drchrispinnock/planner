@@ -77,8 +77,11 @@ struct PlanTask: Identifiable, Hashable, Codable {
     var name: String = ""
     /// Outline depth. A task is a group when the next task is deeper.
     var level: Int = 0
-    /// Requested start ("start no earlier than"). Dependencies may push it later.
+    /// Start for a task with no predecessors. For a task with predecessors it
+    /// only counts when `pinned` ("start no earlier than", as in Microsoft Project).
     var start: Day = .today
+    /// The user chose this start date (typed it or dragged the bar).
+    var pinned: Bool = false
     /// Effort in working days. 0 = milestone.
     var effort: Double = 1
     var dependencies: [UUID] = []
@@ -86,6 +89,8 @@ struct PlanTask: Identifiable, Hashable, Codable {
     var notes: String = ""
     /// 0…100, like Microsoft Project's % Complete.
     var percentComplete: Double = 0
+    /// Who is doing the task (free text).
+    var owner: String = ""
 }
 
 extension PlanTask {
@@ -99,19 +104,62 @@ extension PlanTask {
         dependencies = try c.decodeIfPresent([UUID].self, forKey: .dependencies) ?? []
         collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         percentComplete = min(100, max(0, try c.decodeIfPresent(Double.self, forKey: .percentComplete) ?? 0))
+        owner = try c.decodeIfPresent(String.self, forKey: .owner) ?? ""
+    }
+}
+
+/// Optional table columns. "#" and the task name are always shown.
+enum Column: String, CaseIterable, Identifiable, Codable {
+    case start, end, effort, percentComplete, dependencies, owner
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .start: "Start"
+        case .end: "End"
+        case .effort: "Effort"
+        case .percentComplete: "% Done"
+        case .dependencies: "Depends on"
+        case .owner: "Owner"
+        }
+    }
+
+    static let defaults: [Column] = [.start, .end, .effort, .percentComplete, .dependencies]
+}
+
+/// A moment in working time: a day plus how much of that working day has passed (0…1).
+struct WorkPoint: Hashable, Comparable {
+    var day: Day
+    var frac: Double
+
+    static func < (a: WorkPoint, b: WorkPoint) -> Bool {
+        a.day != b.day ? a.day < b.day : a.frac < b.frac - 1e-9
     }
 }
 
 struct TaskSchedule: Hashable {
     var start: Day
-    var end: Day          // inclusive
+    var end: Day          // inclusive: the day the task finishes on
+    /// Share of the start day already used before this task begins (0…1).
+    var startFrac: Double = 0
+    /// Share of the end day used by the time this task finishes (0…1].
+    var endFrac: Double = 1
     var effort: Double
     var isGroup: Bool
     var isMilestone: Bool
     var pushedByDependency: Bool
+    /// Has predecessors but is held to a chosen start date.
+    var pinned: Bool = false
+    /// When this task's predecessors (and its groups' predecessors) let it start.
+    var dependencyFinish: WorkPoint? = nil
     /// 0…1. Leaves: % complete. Groups: effort-weighted roll-up of their children.
     var progress: Double = 0
+
+    var startPoint: WorkPoint { WorkPoint(day: start, frac: startFrac) }
+    var endPoint: WorkPoint { WorkPoint(day: end, frac: endFrac) }
 }
 
 struct ScheduleResult {
@@ -189,6 +237,27 @@ struct WorkCalendar {
         return x
     }
 
+    /// The earliest working moment at or after p (end of a day rolls to the next working morning).
+    func normalize(_ p: WorkPoint) -> WorkPoint {
+        var d = p.day, f = p.frac
+        if f >= 1 - 1e-9 { d = d.adding(1); f = 0 }
+        if !isWorkday(d) { d = nextWorkday(onOrAfter: d); f = 0 }
+        return WorkPoint(day: d, frac: f)
+    }
+
+    /// Where work of `effort` working days, starting at p, finishes. frac is in (0, 1].
+    func finish(from p: WorkPoint, effort: Double) -> WorkPoint {
+        guard effort > 0 else { return p }
+        var d = p.day, f = p.frac, remaining = effort, n = 0
+        while f + remaining > 1 + 1e-9 && n < 36600 {
+            remaining -= 1 - f
+            d = addWorkdays(d, 1)
+            f = 0
+            n += 1
+        }
+        return WorkPoint(day: d, frac: f + remaining)
+    }
+
     /// Working days from a through b, inclusive.
     func workdays(from a: Day, through b: Day) -> Int {
         guard b >= a else { return 0 }
@@ -207,21 +276,25 @@ struct WorkCalendar {
 }
 
 struct Plan: Codable {
-    var version: Int = 2
+    /// 3: tasks have `pinned`. Older files are migrated on open.
+    var version: Int = 3
     var tasks: [PlanTask] = []
     /// Mon = 0 … Sun = 6.
     var workingWeekdays: [Int] = [0, 1, 2, 3, 4]
     var exceptions: [CalendarException] = []
+    /// Columns shown in the table and printout, in display order.
+    var columns: [Column] = Column.defaults
 
     private enum CodingKeys: String, CodingKey {
-        case version, tasks, workingWeekdays, exceptions, skipWeekends
+        case version, tasks, workingWeekdays, exceptions, skipWeekends, columns
     }
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = 2
+        let fileVersion = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        version = 3
         tasks = try c.decodeIfPresent([PlanTask].self, forKey: .tasks) ?? []
         if let w = try c.decodeIfPresent([Int].self, forKey: .workingWeekdays) {
             workingWeekdays = w
@@ -231,6 +304,10 @@ struct Plan: Codable {
             workingWeekdays = skip ? [0, 1, 2, 3, 4] : Array(0...6)
         }
         exceptions = try c.decodeIfPresent([CalendarException].self, forKey: .exceptions) ?? []
+        if let names = try c.decodeIfPresent([String].self, forKey: .columns) {
+            columns = names.compactMap(Column.init(rawValue:))   // ignore columns this version doesn't know
+        }
+        if fileVersion < 3 { pinStartDatesThatHoldTasks() }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -239,6 +316,49 @@ struct Plan: Codable {
         try c.encode(tasks, forKey: .tasks)
         try c.encode(workingWeekdays.sorted(), forKey: .workingWeekdays)
         try c.encode(exceptions, forKey: .exceptions)
+        try c.encode(columns, forKey: .columns)
+    }
+
+    func shows(_ column: Column) -> Bool { columns.contains(column) }
+
+    /// Show or hide a column, keeping the standard order.
+    mutating func setColumn(_ column: Column, visible: Bool) {
+        var set = Set(columns)
+        if visible { set.insert(column) } else { set.remove(column) }
+        columns = Column.allCases.filter(set.contains)
+    }
+
+    mutating func setOwner(_ id: UUID, text: String) {
+        guard let i = index(of: id) else { return }
+        tasks[i].owner = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Text beside a task's bar: its name, plus the owner when the Owner column is shown
+    /// (as Microsoft Project shows resource names next to bars).
+    func barLabel(_ t: PlanTask) -> String {
+        guard shows(.owner), !t.owner.isEmpty else { return t.name }
+        return t.name.isEmpty ? t.owner : "\(t.name)  ·  \(t.owner)"
+    }
+
+    /// Everyone named as an owner, for suggestions.
+    var owners: [String] {
+        Array(Set(tasks.map(\.owner).filter { !$0.isEmpty })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Older files always treated a task's start date as "start no earlier than".
+    /// Keep their schedule unchanged: pin exactly the tasks whose start date
+    /// holds them later than their predecessors would.
+    private mutating func pinStartDatesThatHoldTasks() {
+        for k in tasks.indices { tasks[k].pinned = true }
+        let sched = computeSchedule()
+        for k in tasks.indices {
+            guard let s = sched[tasks[k].id], let df = s.dependencyFinish else {
+                tasks[k].pinned = false
+                continue
+            }
+            let cal = calendar
+            tasks[k].pinned = cal.normalize(df) < cal.normalize(WorkPoint(day: tasks[k].start, frac: 0))
+        }
     }
 
     var calendar: WorkCalendar { WorkCalendar(weekdays: workingWeekdays, exceptions: exceptions) }
@@ -330,6 +450,7 @@ struct Plan: Codable {
                 at = subtreeEnd(i)
                 t.level = tasks[i].level
                 t.dependencies = [id]
+                t.owner = tasks[i].owner
             }
             if let s = schedule[id] { t.start = s.start }
         } else if let last = tasks.last, let s = schedule[last.id] {
@@ -463,11 +584,18 @@ struct Plan: Codable {
     mutating func setStart(_ id: UUID, _ day: Day) {
         guard let i = index(of: id), !isGroup(i) else { return }
         tasks[i].start = day
+        tasks[i].pinned = true
+    }
+
+    mutating func unpin(_ id: UUID) {
+        guard let i = index(of: id) else { return }
+        tasks[i].pinned = false
     }
 
     mutating func setEnd(_ id: UUID, _ end: Day, schedule: ScheduleResult) {
         guard let i = index(of: id), !isGroup(i), let s = schedule[id] else { return }
-        tasks[i].effort = Double(max(1, calendar.workdays(from: s.start, through: end)))
+        let v = Double(calendar.workdays(from: s.start, through: end)) - s.startFrac
+        tasks[i].effort = v > 0 ? v : 1 - s.startFrac
     }
 
     mutating func setEffort(_ id: UUID, text: String) {
@@ -516,45 +644,56 @@ private struct Scheduler {
 
         let r: TaskSchedule
         if plan.isGroup(i) {
-            var start: Day?, end: Day?, effort = 0.0
+            var start: WorkPoint?, end: WorkPoint?, effort = 0.0
             var doneEffort = 0.0, count = 0.0, doneCount = 0.0
             let end_ = plan.subtreeEnd(i)
             for j in (i + 1)..<end_ where plan.tasks[j].level == t.level + 1 {
                 guard let c = schedule(j) else { continue }
-                start = min(start ?? c.start, c.start)
-                end = max(end ?? c.end, c.end)
+                start = min(start ?? c.startPoint, c.startPoint)
+                end = max(end ?? c.endPoint, c.endPoint)
                 effort += c.effort
                 doneEffort += c.effort * c.progress
                 count += 1
                 doneCount += c.progress
             }
-            let s = start ?? t.start
+            let s = start ?? WorkPoint(day: t.start, frac: 0)
+            let e = end ?? s
             let progress = effort > 0 ? doneEffort / effort : (count > 0 ? doneCount / count : 0)
-            r = TaskSchedule(start: s, end: end ?? s, effort: effort, isGroup: true, isMilestone: false,
+            r = TaskSchedule(start: s.day, end: e.day, startFrac: s.frac, endFrac: e.frac,
+                             effort: effort, isGroup: true, isMilestone: false,
                              pushedByDependency: false, progress: progress)
         } else {
-            var earliest = t.start
+            // Work is tracked in parts of a day, so short tasks share a day
+            // (two ½-day tasks fit in one day, as in Microsoft Project).
+            // With predecessors, a task follows them; its own start date only
+            // counts when pinned (and then as "start no earlier than").
+            var earliest = WorkPoint(day: t.start, frac: 0)
             var pushed = false
-            if let df = dependencyFinish(i), df > earliest { earliest = df; pushed = true }
-            let s = cal.nextWorkday(onOrAfter: earliest)
+            let df = dependencyFinish(i)
+            if let df {
+                if !t.pinned { earliest = df } else if earliest < df { earliest = df; pushed = true }
+            }
+            let s = cal.normalize(earliest)
             let milestone = t.effort <= 0
-            let duration = max(1, Int(t.effort.rounded(.up)))
-            let e = milestone ? s : cal.addWorkdays(s, duration - 1)
-            r = TaskSchedule(start: s, end: e, effort: max(0, t.effort), isGroup: false, isMilestone: milestone, pushedByDependency: pushed,
+            let e = cal.finish(from: s, effort: max(0, t.effort))
+            r = TaskSchedule(start: s.day, end: e.day, startFrac: s.frac, endFrac: milestone ? s.frac : e.frac,
+                             effort: max(0, t.effort), isGroup: false, isMilestone: milestone,
+                             pushedByDependency: pushed, pinned: t.pinned && df != nil,
+                             dependencyFinish: df,
                              progress: t.percentComplete / 100)
         }
         result[t.id] = r
         return r
     }
 
-    /// The earliest day task i may start given its own and its ancestors' dependencies.
-    mutating func dependencyFinish(_ i: Int) -> Day? {
-        var latest: Day?
+    /// The earliest moment task i may start given its own and its ancestors' dependencies.
+    mutating func dependencyFinish(_ i: Int) -> WorkPoint? {
+        var latest: WorkPoint?
         var k: Int? = i
         while let idx = k {
             for d in plan.tasks[idx].dependencies {
                 guard let j = indexByID[d], let s = schedule(j) else { continue }
-                let after = s.isMilestone ? s.end : s.end.adding(1)
+                let after = s.isMilestone ? s.startPoint : s.endPoint
                 latest = max(latest ?? after, after)
             }
             k = plan.parentIndex(idx)

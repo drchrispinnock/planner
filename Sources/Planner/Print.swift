@@ -13,7 +13,17 @@ private enum P {
     static let effortW: CGFloat = 34
     static let pctW: CGFloat = 32
     static let depsW: CGFloat = 46
-    static var tableW: CGFloat { numW + nameW + dateW * 2 + effortW + pctW + depsW }
+    static let ownerW: CGFloat = 64
+    static func tableW(_ columns: [Column]) -> CGFloat { numW + nameW + columns.reduce(0) { $0 + width($1) } }
+    static func width(_ c: Column) -> CGFloat {
+        switch c {
+        case .start, .end: dateW
+        case .effort: effortW
+        case .percentComplete: pctW
+        case .dependencies: depsW
+        case .owner: ownerW
+        }
+    }
 }
 
 /// Prints a plan: renders it as paginated PDF pages and hands them to the
@@ -51,10 +61,10 @@ enum PlanPrinter {
         let last = ends.max() ?? Day.today
         // One spare week on the right so the last bars' labels fit.
         let days = max(7, Int((Double(last.ordinal - first.ordinal + 1) / 7).rounded(.up)) * 7 + 7)
-        let dayWidth = min(18, max(3, (content.width - P.tableW) / CGFloat(days)))
+        let dayWidth = min(18, max(3, (content.width - P.tableW(plan.columns)) / CGFloat(days)))
         let metrics = GanttMetrics(origin: first, days: days, dayWidth: dayWidth, projectWeekStart: first)
 
-        let designW = P.tableW + metrics.width
+        let designW = P.tableW(plan.columns) + metrics.width
         let scale = min(1, content.width / designW)
         let designH = content.height / scale
         let perPage = max(1, Int((designH - P.titleH - P.headerH - 4) / P.rowH))
@@ -119,7 +129,7 @@ private struct PrintPage: View {
             .frame(height: P.titleH, alignment: .top)
 
             HStack(spacing: 0) {
-                PrintTableHeader()
+                PrintTableHeader(columns: plan.columns)
                 PrintTimeline(metrics: metrics, calendar: plan.calendar)
                     .frame(width: metrics.width, height: P.headerH)
             }
@@ -129,15 +139,15 @@ private struct PrintPage: View {
             HStack(alignment: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
-                        PrintTableRow(row: row, sched: schedule[row.id], depsText: plan.dependencyText(for: row.task))
+                        PrintTableRow(row: row, sched: schedule[row.id], depsText: plan.dependencyText(for: row.task), columns: plan.columns)
                     }
                 }
-                .frame(width: P.tableW, alignment: .top)
+                .frame(width: P.tableW(plan.columns), alignment: .top)
                 .overlay(alignment: .trailing) { Rectangle().fill(.black.opacity(0.3)).frame(width: 0.75) }
 
                 ZStack(alignment: .topLeading) {
                     GanttBackground(metrics: metrics, calendar: plan.calendar)
-                    PrintBars(rows: rows, schedule: schedule, metrics: metrics)
+                    PrintBars(rows: rows, plan: plan, schedule: schedule, metrics: metrics)
                     DependencyArrows(rows: rows, plan: plan, schedule: schedule, metrics: metrics, rowHeight: P.rowH)
                 }
                 .frame(width: metrics.width, height: bodyH)
@@ -151,19 +161,25 @@ private struct PrintPage: View {
 }
 
 private struct PrintTableHeader: View {
+    let columns: [Column]
+
     var body: some View {
         HStack(spacing: 0) {
             Text("#").frame(width: P.numW - 4, alignment: .trailing).padding(.trailing, 4)
             Text("Task").frame(width: P.nameW, alignment: .leading)
-            Text("Start").frame(width: P.dateW, alignment: .leading)
-            Text("End").frame(width: P.dateW, alignment: .leading)
-            Text("Effort").frame(width: P.effortW - 4, alignment: .trailing).padding(.trailing, 4)
-            Text("Done").frame(width: P.pctW - 4, alignment: .trailing).padding(.trailing, 4)
-            Text("Pred.").frame(width: P.depsW - 4, alignment: .leading).padding(.leading, 4)
+            ForEach(columns) { c in
+                switch c {
+                case .start, .end: Text(c.title).frame(width: P.width(c), alignment: .leading)
+                case .effort: Text("Effort").frame(width: P.width(c) - 4, alignment: .trailing).padding(.trailing, 4)
+                case .percentComplete: Text("Done").frame(width: P.width(c) - 4, alignment: .trailing).padding(.trailing, 4)
+                case .dependencies: Text("Pred.").frame(width: P.width(c) - 4, alignment: .leading).padding(.leading, 4)
+                case .owner: Text("Owner").frame(width: P.width(c) - 4, alignment: .leading).padding(.leading, 4)
+                }
+            }
         }
         .font(.system(size: 7.5, weight: .semibold))
         .foregroundStyle(.secondary)
-        .frame(width: P.tableW, height: P.headerH, alignment: .bottomLeading)
+        .frame(width: P.tableW(columns), height: P.headerH, alignment: .bottomLeading)
         .padding(.bottom, 3)
     }
 }
@@ -172,6 +188,7 @@ private struct PrintTableRow: View {
     let row: RowInfo
     let sched: TaskSchedule?
     let depsText: String
+    let columns: [Column]
 
     var body: some View {
         let weight: Font.Weight = row.isGroup ? .semibold : .regular
@@ -181,16 +198,25 @@ private struct PrintTableRow: View {
             Text(row.task.name.isEmpty ? "—" : row.task.name).fontWeight(weight).lineLimit(1)
                 .padding(.leading, CGFloat(row.task.level) * 10)
                 .frame(width: P.nameW, alignment: .leading)
-            Text(sched?.start.short ?? "").frame(width: P.dateW, alignment: .leading)
-            Text(sched?.end.short ?? "").frame(width: P.dateW, alignment: .leading)
-            Text((sched?.effort ?? 0).formatted(.number.precision(.fractionLength(0...1))))
-                .frame(width: P.effortW - 4, alignment: .trailing).padding(.trailing, 4)
-            Text("\(Int(((sched?.progress ?? 0) * 100).rounded()))%")
-                .frame(width: P.pctW - 4, alignment: .trailing).padding(.trailing, 4)
-            Text(depsText).lineLimit(1).frame(width: P.depsW - 4, alignment: .leading).padding(.leading, 4)
+            ForEach(columns) { c in
+                switch c {
+                case .start: Text(sched?.start.short ?? "").frame(width: P.width(c), alignment: .leading)
+                case .end: Text(sched?.end.short ?? "").frame(width: P.width(c), alignment: .leading)
+                case .effort:
+                    Text((sched?.effort ?? 0).formatted(.number.precision(.fractionLength(0...1))))
+                        .frame(width: P.width(c) - 4, alignment: .trailing).padding(.trailing, 4)
+                case .percentComplete:
+                    Text("\(Int(((sched?.progress ?? 0) * 100).rounded()))%")
+                        .frame(width: P.width(c) - 4, alignment: .trailing).padding(.trailing, 4)
+                case .dependencies:
+                    Text(depsText).lineLimit(1).frame(width: P.width(c) - 4, alignment: .leading).padding(.leading, 4)
+                case .owner:
+                    Text(row.task.owner).lineLimit(1).frame(width: P.width(c) - 4, alignment: .leading).padding(.leading, 4)
+                }
+            }
         }
         .font(.system(size: 7.5).monospacedDigit())
-        .frame(width: P.tableW, height: P.rowH)
+        .frame(width: P.tableW(columns), height: P.rowH)
         .overlay(alignment: .bottom) { Rectangle().fill(.black.opacity(0.08)).frame(height: 0.5) }
     }
 }
@@ -241,6 +267,7 @@ private struct PrintTimeline: View {
 
 private struct PrintBars: View {
     let rows: [RowInfo]
+    let plan: Plan
     let schedule: ScheduleResult
     let metrics: GanttMetrics
 
@@ -252,8 +279,8 @@ private struct PrintBars: View {
                 let y = CGFloat(r) * h
                 ctx.fill(Path(CGRect(x: 0, y: y + h - 0.5, width: size.width, height: 0.5)), with: .color(.black.opacity(0.06)))
                 guard let s = schedule[row.id] else { continue }
-                let x = metrics.x(s.start)
-                let w = max(metrics.x(s.end.adding(1)) - x, 2)
+                let x = metrics.startX(s)
+                let w = max(metrics.endX(s) - x, 2)
                 let overdue = s.progress < 1 && s.end < today
                 let bar = CGRect(x: x, y: y + (h - 9) / 2, width: w, height: 9)
                 if s.isGroup {
@@ -274,7 +301,7 @@ private struct PrintBars: View {
                     }
                 }
                 let lx = s.isMilestone ? x + 7 : x + w + 3
-                ctx.draw(Text(row.task.name).font(.system(size: 7, weight: s.isGroup ? .semibold : .regular))
+                ctx.draw(Text(plan.barLabel(row.task)).font(.system(size: 7, weight: s.isGroup ? .semibold : .regular))
                             .foregroundStyle(.black.opacity(0.7)),
                          at: CGPoint(x: lx, y: y + h / 2), anchor: .leading)
             }

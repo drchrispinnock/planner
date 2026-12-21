@@ -27,6 +27,9 @@ struct GanttMetrics {
 
     var width: CGFloat { CGFloat(days) * dayWidth }
     func x(_ d: Day) -> CGFloat { CGFloat(d.ordinal - origin.ordinal) * dayWidth }
+    /// Where a task starts / finishes, including part days.
+    func startX(_ s: TaskSchedule) -> CGFloat { x(s.start) + CGFloat(s.startFrac) * dayWidth }
+    func endX(_ s: TaskSchedule) -> CGFloat { x(s.end) + CGFloat(s.endFrac) * dayWidth }
 }
 
 // MARK: - Grid: frozen table on the left, chart on the right
@@ -47,7 +50,9 @@ struct PlanGridView: View {
     var body: some View {
         let rows = plan.visibleIndices().map { RowInfo(index: $0, task: plan.tasks[$0], isGroup: plan.isGroup($0)) }
         let metrics = GanttMetrics(schedule: schedule, dayWidth: dayWidth)
-        let contentW = max(Dim.tableWidth + metrics.width, viewport.width)
+        let tableW = Dim.tableWidth(plan.columns)
+        let owners = plan.shows(.owner) ? plan.owners : []
+        let contentW = max(tableW + metrics.width, viewport.width)
         let bodyH = max(CGFloat(rows.count + 4) * Dim.rowHeight, viewport.height - Dim.headerHeight)
         let background = Color(nsColor: .textBackgroundColor)
         let headerBackground = Color(nsColor: .windowBackgroundColor)
@@ -57,7 +62,7 @@ struct PlanGridView: View {
                 GanttBody(rows: rows, plan: plan, schedule: schedule, metrics: metrics,
                           selection: selection, actions: actions)
                     .frame(width: metrics.width, height: bodyH, alignment: .topLeading)
-                    .offset(x: Dim.tableWidth, y: Dim.headerHeight)
+                    .offset(x: tableW, y: Dim.headerHeight)
 
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
@@ -65,6 +70,8 @@ struct PlanGridView: View {
                             row: row,
                             sched: schedule[row.id],
                             depsText: plan.dependencyText(for: row.task),
+                            columns: plan.columns,
+                            ownerSuggestions: owners,
                             isSelected: selection == row.id,
                             wantsFocus: focusRequest == row.id,
                             actions: actions,
@@ -83,7 +90,7 @@ struct PlanGridView: View {
                             actions.select(moved)
                         })
                 }
-                .frame(width: Dim.tableWidth, height: bodyH, alignment: .top)
+                .frame(width: tableW, height: bodyH, alignment: .top)
                 .background(background)
                 .overlay(alignment: .trailing) { Rectangle().fill(.separator).frame(width: 1) }
                 .offset(x: pinned.x, y: Dim.headerHeight)
@@ -91,9 +98,11 @@ struct PlanGridView: View {
                 GanttHeader(metrics: metrics, plan: plan, actions: actions)
                     .frame(width: metrics.width, height: Dim.headerHeight)
                     .background(headerBackground)
-                    .offset(x: Dim.tableWidth, y: pinned.y)
+                    .offset(x: tableW, y: pinned.y)
 
-                TableHeader()
+                TableHeader(columns: plan.columns,
+                            setColumn: { actions.plan.wrappedValue.setColumn($0, visible: $1) },
+                            openSettings: actions.openColumns)
                     .background(headerBackground)
                     .overlay(alignment: .trailing) { Rectangle().fill(.separator).frame(width: 1) }
                     .offset(x: pinned.x, y: pinned.y)
@@ -284,8 +293,8 @@ struct GanttRow: View {
                 .onTapGesture { actions.select(row.id) }
 
             if let s = sched {
-                let x = metrics.x(s.start)
-                let w = metrics.x(s.end.adding(1)) - x
+                let x = metrics.startX(s)
+                let w = max(metrics.endX(s) - x, 3)
                 if s.isGroup {
                     Rectangle()
                         .fill(Color.primary.opacity(0.75))
@@ -349,7 +358,7 @@ struct GanttRow: View {
     }
 
     private func label(x: CGFloat, bold: Bool) -> some View {
-        Text(row.task.name)
+        Text(plan.barLabel(row.task))
             .font(.caption.weight(bold ? .semibold : .regular))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -407,9 +416,9 @@ struct DependencyArrows: View {
                 guard let succ = schedule[row.id] else { continue }
                 for dep in row.task.dependencies {
                     guard let pr = rowOf[dep], pr != r, let pred = schedule[dep] else { continue }
-                    let x1 = pred.isMilestone ? metrics.x(pred.start) + 6 : metrics.x(pred.end.adding(1))
+                    let x1 = pred.isMilestone ? metrics.startX(pred) + 6 : metrics.endX(pred)
                     let y1 = CGFloat(pr) * h + h / 2
-                    let x2 = succ.isMilestone ? metrics.x(succ.start) - 7 : metrics.x(succ.start)
+                    let x2 = succ.isMilestone ? metrics.startX(succ) - 7 : metrics.startX(succ)
                     let y2 = CGFloat(r) * h + h / 2
                     var p = Path()
                     p.move(to: CGPoint(x: x1, y: y1))

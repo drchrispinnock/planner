@@ -22,6 +22,7 @@
         <dict>
             <key>CFBundleTypeName</key><string>Planner Plan</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>CFBundleTypeIconFile</key><string>AppIcon</string>
             <key>LSHandlerRank</key><string>Owner</string>
             <key>LSItemContentTypes</key><array><string>local.planner.plan</string></array>
         </dict>
@@ -31,6 +32,7 @@
         <dict>
             <key>UTTypeIdentifier</key><string>local.planner.plan</string>
             <key>UTTypeDescription</key><string>Planner Plan</string>
+            <key>UTTypeIconFile</key><string>AppIcon</string>
             <key>UTTypeConformsTo</key><array><string>public.json</string></array>
             <key>UTTypeTagSpecification</key>
             <dict>

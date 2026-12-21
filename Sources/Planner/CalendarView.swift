@@ -1,13 +1,88 @@
 import SwiftUI
 
-/// Edits a plan's working calendar: weekly pattern plus dated exceptions.
-struct CalendarSettingsView: View {
+/// Per-project settings, stored in the plan file.
+struct ProjectSettingsView: View {
+    enum Tab: Hashable { case columns, calendar }
+
     @Binding var plan: Plan
+    @State var tab: Tab = .calendar
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Project Settings").font(.title2.weight(.semibold))
+            TabView(selection: $tab) {
+                CalendarSettingsPane(plan: $plan)
+                    .padding(12)
+                    .tabItem { Text("Working Days") }
+                    .tag(Tab.calendar)
+                ColumnSettingsPane(plan: $plan)
+                    .padding(12)
+                    .tabItem { Text("Columns") }
+                    .tag(Tab.columns)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 720)
+    }
+}
+
+/// Which fields appear in the task table (and the printout).
+struct ColumnSettingsPane: View {
+    @Binding var plan: Plan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Show these fields in the task table and when printing. # and Task are always shown.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Column.allCases) { c in
+                Toggle(isOn: Binding(get: { plan.shows(c) }, set: { plan.setColumn(c, visible: $0) })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(c.title)
+                        Text(c.help).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack {
+                Button("Restore Defaults") { plan.columns = Column.defaults }
+                Spacer()
+            }
+            .padding(.top, 4)
+            Text("Tip: right-click the table header to show or hide a field.")
+                .font(.callout)
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 300, alignment: .topLeading)
+    }
+}
+
+private extension Column {
+    var help: String {
+        switch self {
+        case .start: "When the task starts. Typing a date pins it."
+        case .end: "When the task finishes. Typing a date changes the effort."
+        case .effort: "Working days of effort. 0 makes a milestone."
+        case .percentComplete: "How much of the task is done."
+        case .dependencies: "Row numbers of the tasks this one follows."
+        case .owner: "The person doing the task."
+        }
+    }
+}
+
+/// Edits a plan's working calendar: weekly pattern plus dated exceptions.
+struct CalendarSettingsPane: View {
+    @Binding var plan: Plan
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Working Calendar").font(.title2.weight(.semibold))
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Working days").font(.headline)
@@ -95,12 +170,8 @@ struct CalendarSettingsView: View {
                     plan.exceptions.sort { $0.start < $1.start }
                 }
                 .disabled(plan.exceptions.count < 2)
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20)
-        .frame(width: 680)
     }
 
     private var summary: String {

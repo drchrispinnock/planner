@@ -67,6 +67,7 @@ struct PlanActions {
     var moveUp: () -> Void
     var moveDown: () -> Void
     var setProgress: (Double) -> Void
+    var settings: () -> Void
     var collapseAll: () -> Void
     var expandAll: () -> Void
     var hasSelection: Bool
@@ -80,6 +81,11 @@ struct PlanCommands: Commands {
     @FocusedValue(\.planActions) private var actions
 
     var body: some Commands {
+        CommandGroup(after: .saveItem) {
+            Button("Project Settings…") { actions?.settings() }
+                .keyboardShortcut(",", modifiers: [.command, .option])
+                .disabled(actions == nil)
+        }
         CommandGroup(replacing: .printItem) {
             Button("Page Setup…") { NSApp.runPageLayout(nil) }
                 .keyboardShortcut("p", modifiers: [.command, .shift])

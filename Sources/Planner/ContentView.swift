@@ -10,8 +10,23 @@ enum Dim {
     static let dateW: CGFloat = 112
     static let effortW: CGFloat = 58
     static let depsW: CGFloat = 86
+    static let ownerW: CGFloat = 110
     static let indent: CGFloat = 16
-    static var tableWidth: CGFloat { numW + nameW + dateW * 2 + effortW + pctW + depsW }
+    static func tableWidth(_ columns: [Column]) -> CGFloat {
+        numW + nameW + columns.reduce(0) { $0 + $1.width }
+    }
+}
+
+extension Column {
+    var width: CGFloat {
+        switch self {
+        case .start, .end: Dim.dateW
+        case .effort: Dim.effortW
+        case .percentComplete: Dim.pctW
+        case .dependencies: Dim.depsW
+        case .owner: Dim.ownerW
+        }
+    }
 }
 
 /// A row as displayed: a visible task plus derived info.
@@ -34,6 +49,7 @@ struct RowActions {
     var delete: (UUID) -> Void
     var focusNeighbour: (UUID, _ up: Bool) -> Void
     var openCalendar: () -> Void
+    var openColumns: () -> Void
 
     func nameBinding(_ id: UUID) -> Binding<String> {
         Binding(
@@ -43,12 +59,16 @@ struct RowActions {
     }
 }
 
+extension ProjectSettingsView.Tab: Identifiable {
+    var id: Self { self }
+}
+
 struct ContentView: View {
     @Binding var document: PlanDocument
     var fileURL: URL? = nil
     @State private var selection: UUID?
     @State private var focusRequest: UUID?
-    @State private var showCalendar = false
+    @State private var settingsTab: ProjectSettingsView.Tab?
     @AppStorage("dayWidth") private var dayWidth: Double = 18
 
     var body: some View {
@@ -71,7 +91,7 @@ struct ContentView: View {
                 ContentUnavailableView {
                     Label("No Tasks Yet", systemImage: "chart.bar.doc.horizontal")
                 } description: {
-                    Text("Add a task, then press Return to add the next one. Tab indents a task into a group.")
+                    Text("Add a task, then press Return to add the next one. ⌘] indents a task into a group.")
                 } actions: {
                     Button("Add First Task") { addTask(after: nil) }
                         .keyboardShortcut(.defaultAction)
@@ -81,8 +101,8 @@ struct ContentView: View {
         .frame(minWidth: 900, minHeight: 360)
         .toolbar { toolbar }
         .focusedSceneValue(\.planActions, menuActions)
-        .sheet(isPresented: $showCalendar) {
-            CalendarSettingsView(plan: $document.plan)
+        .sheet(item: $settingsTab) { tab in
+            ProjectSettingsView(plan: $document.plan, tab: tab)
         }
     }
 
@@ -104,7 +124,8 @@ struct ContentView: View {
                 let n = up ? k - 1 : k + 1
                 if vis.indices.contains(n) { focusRequest = vis[n] }
             },
-            openCalendar: { showCalendar = true }
+            openCalendar: { settingsTab = .calendar },
+            openColumns: { settingsTab = .columns }
         )
     }
 
@@ -121,6 +142,7 @@ struct ContentView: View {
             setProgress: { pct in
                 if let s = selection { document.plan.setPercentComplete(s, pct) }
             },
+            settings: { settingsTab = .calendar },
             collapseAll: { document.plan.setAllCollapsed(true) },
             expandAll: { document.plan.setAllCollapsed(false) },
             hasSelection: selection != nil
@@ -184,10 +206,10 @@ struct ContentView: View {
         }
         ToolbarItemGroup {
             Button { menuActions.outdent() } label: { Label("Outdent", systemImage: "decrease.indent") }
-                .help("Outdent (⇧Tab or ⌘[)")
+                .help("Outdent (⌘[)")
                 .disabled(selection == nil)
             Button { menuActions.indent() } label: { Label("Indent", systemImage: "increase.indent") }
-                .help("Indent into group (Tab or ⌘])")
+                .help("Indent into group (⌘])")
                 .disabled(selection == nil)
             Button { menuActions.moveUp() } label: { Label("Move Up", systemImage: "arrow.up") }
                 .help("Move up (⌥⌘↑)")
@@ -197,10 +219,10 @@ struct ContentView: View {
                 .disabled(selection == nil)
         }
         ToolbarItemGroup {
-            Button { showCalendar = true } label: {
-                Label("Calendar", systemImage: "calendar.badge.clock")
+            Button { settingsTab = .calendar } label: {
+                Label("Project Settings", systemImage: "gearshape")
             }
-            .help("Working days, holidays and other exceptions")
+            .help("Project settings: working days, holidays and which fields to show (⌥⌘,)")
             HStack(spacing: 4) {
                 Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
                 Slider(value: $dayWidth, in: 6...44).frame(width: 110)
@@ -253,20 +275,37 @@ struct StatusBar: View {
 // MARK: - Table side
 
 struct TableHeader: View {
+    let columns: [Column]
+    var setColumn: (Column, Bool) -> Void = { _, _ in }
+    var openSettings: () -> Void = {}
+
     var body: some View {
         HStack(spacing: 0) {
             Text("#").frame(width: Dim.numW)
             Text("Task").frame(width: Dim.nameW, alignment: .leading).padding(.leading, 4)
-            Text("Start").frame(width: Dim.dateW, alignment: .leading)
-            Text("End").frame(width: Dim.dateW, alignment: .leading)
-            Text("Effort").frame(width: Dim.effortW, alignment: .trailing).padding(.trailing, 10)
-            Text("% Done").frame(width: Dim.pctW - 10, alignment: .trailing).padding(.trailing, 10)
-            Text("Depends on").frame(width: Dim.depsW, alignment: .leading).padding(.leading, 4)
+            ForEach(columns) { c in
+                switch c {
+                case .start, .end:
+                    Text(c.title).frame(width: c.width, alignment: .leading)
+                case .effort, .percentComplete:
+                    Text(c.title).frame(width: c.width - 10, alignment: .trailing).padding(.trailing, 10)
+                case .dependencies, .owner:
+                    Text(c.title).frame(width: c.width - 4, alignment: .leading).padding(.leading, 4)
+                }
+            }
         }
         .font(.callout.weight(.medium))
         .foregroundStyle(.secondary)
-        .frame(width: Dim.tableWidth, height: Dim.headerHeight, alignment: .bottomLeading)
+        .frame(width: Dim.tableWidth(columns), height: Dim.headerHeight, alignment: .bottomLeading)
         .padding(.bottom, 6)
+        .contentShape(Rectangle())
+        .contextMenu {
+            ForEach(Column.allCases) { c in
+                Toggle(c.title, isOn: Binding(get: { columns.contains(c) }, set: { setColumn(c, $0) }))
+            }
+            Divider()
+            Button("Project Settings…", action: openSettings)
+        }
     }
 }
 
@@ -274,6 +313,8 @@ struct TaskTableRow: View {
     let row: RowInfo
     let sched: TaskSchedule?
     let depsText: String
+    let columns: [Column]
+    var ownerSuggestions: [String] = []
     let isSelected: Bool
     let wantsFocus: Bool
     let actions: RowActions
@@ -322,7 +363,6 @@ struct TaskTableRow: View {
                     wantsFocus: wantsFocus,
                     onFocus: { actions.select(id) },
                     onFocusGranted: { actions.focus(nil) },
-                    onTab: { shift in shift ? actions.outdent(id) : actions.indent(id) },
                     onReturn: { actions.addAfter(id) },
                     onArrow: { up in actions.focusNeighbour(id, up) }
                 )
@@ -330,50 +370,9 @@ struct TaskTableRow: View {
             .frame(width: Dim.nameW, alignment: .leading)
             .padding(.leading, 4)
 
-            dateCell(start: true).frame(width: Dim.dateW, alignment: .leading)
-            dateCell(start: false).frame(width: Dim.dateW, alignment: .leading)
-
-            Group {
-                if row.isGroup {
-                    Text(format(sched?.effort ?? 0)).fontWeight(.semibold)
-                } else {
-                    CommitField(value: format(row.task.effort), alignment: .trailing, onFocus: { actions.select(id) }) {
-                        actions.plan.wrappedValue.setEffort(id, text: $0)
-                        let p = actions.plan.wrappedValue
-                        return p.index(of: id).map { format(p.tasks[$0].effort) } ?? $0
-                    }
-                }
-            }
-            .monospacedDigit()
-            .frame(width: Dim.effortW - 10, alignment: .trailing)
-            .padding(.trailing, 10)
-
-            Group {
-                if row.isGroup {
-                    Text(percentText(sched?.progress ?? 0)).fontWeight(.semibold)
-                } else {
-                    CommitField(value: percentText(row.task.percentComplete / 100), alignment: .trailing,
-                                onFocus: { actions.select(id) }) {
-                        actions.plan.wrappedValue.setPercentComplete(id, text: $0)
-                        let p = actions.plan.wrappedValue
-                        return p.index(of: id).map { percentText(p.tasks[$0].percentComplete / 100) } ?? $0
-                    }
-                }
-            }
-            .monospacedDigit()
-            .foregroundStyle((sched?.progress ?? 0) >= 1 ? Color.secondary : Color.primary)
-            .frame(width: Dim.pctW - 10, alignment: .trailing)
-            .padding(.trailing, 10)
-
-            CommitField(value: depsText, alignment: .leading, onFocus: { actions.select(id) }) {
-                actions.plan.wrappedValue.setDependencies(id, text: $0)
-                let p = actions.plan.wrappedValue
-                return p.index(of: id).map { p.dependencyText(for: p.tasks[$0]) } ?? $0
-            }
-            .frame(width: Dim.depsW - 8, alignment: .leading)
-            .padding(.leading, 4)
+            ForEach(columns) { c in cell(c) }
         }
-        .frame(width: Dim.tableWidth, height: Dim.rowHeight, alignment: .leading)
+        .frame(width: Dim.tableWidth(columns), height: Dim.rowHeight, alignment: .leading)
         .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(.separator.opacity(0.5)).frame(height: 0.5) }
         .overlay(alignment: drop?.after == true ? .bottom : .top) {
@@ -388,6 +387,9 @@ struct TaskTableRow: View {
             Button("Insert Task Above") { actions.insertBefore(id) }
             Button("Add Task Below") { actions.addAfter(id) }
             Divider()
+            if row.task.pinned {
+                Button("Unpin Start Date") { actions.plan.wrappedValue.unpin(id) }
+            }
             Button("Indent") { actions.indent(id) }
             Button("Outdent") { actions.outdent(id) }
             Menu("Progress") {
@@ -405,6 +407,67 @@ struct TaskTableRow: View {
     }
 
     @ViewBuilder
+    private func cell(_ c: Column) -> some View {
+        switch c {
+        case .start:
+            dateCell(start: true).frame(width: c.width, alignment: .leading)
+        case .end:
+            dateCell(start: false).frame(width: c.width, alignment: .leading)
+        case .effort:
+            Group {
+                if row.isGroup {
+                    Text(format(sched?.effort ?? 0)).fontWeight(.semibold)
+                } else {
+                    CommitField(value: format(row.task.effort), alignment: .trailing, onFocus: { actions.select(id) }) {
+                        actions.plan.wrappedValue.setEffort(id, text: $0)
+                        let p = actions.plan.wrappedValue
+                        return p.index(of: id).map { format(p.tasks[$0].effort) } ?? $0
+                    }
+                }
+            }
+            .monospacedDigit()
+            .frame(width: c.width - 10, alignment: .trailing)
+            .padding(.trailing, 10)
+        case .percentComplete:
+            Group {
+                if row.isGroup {
+                    Text(percentText(sched?.progress ?? 0)).fontWeight(.semibold)
+                } else {
+                    CommitField(value: percentText(row.task.percentComplete / 100), alignment: .trailing,
+                                onFocus: { actions.select(id) }) {
+                        actions.plan.wrappedValue.setPercentComplete(id, text: $0)
+                        let p = actions.plan.wrappedValue
+                        return p.index(of: id).map { percentText(p.tasks[$0].percentComplete / 100) } ?? $0
+                    }
+                }
+            }
+            .monospacedDigit()
+            .foregroundStyle((sched?.progress ?? 0) >= 1 ? Color.secondary : Color.primary)
+            .frame(width: c.width - 10, alignment: .trailing)
+            .padding(.trailing, 10)
+        case .dependencies:
+            CommitField(value: depsText, alignment: .leading, onFocus: { actions.select(id) }) {
+                actions.plan.wrappedValue.setDependencies(id, text: $0)
+                let p = actions.plan.wrappedValue
+                return p.index(of: id).map { p.dependencyText(for: p.tasks[$0]) } ?? $0
+            }
+            .frame(width: c.width - 8, alignment: .leading)
+            .padding(.leading, 4)
+            .padding(.trailing, 4)
+        case .owner:
+            CommitField(value: row.task.owner, alignment: .leading, onFocus: { actions.select(id) },
+                        suggestions: ownerSuggestions) {
+                actions.plan.wrappedValue.setOwner(id, text: $0)
+                let p = actions.plan.wrappedValue
+                return p.index(of: id).map { p.tasks[$0].owner } ?? $0
+            }
+            .frame(width: c.width - 8, alignment: .leading)
+            .padding(.leading, 4)
+            .padding(.trailing, 4)
+        }
+    }
+
+    @ViewBuilder
     private func dateCell(start: Bool) -> some View {
         if let s = sched {
             let day = start ? s.start : s.end
@@ -416,6 +479,7 @@ struct TaskTableRow: View {
                     get: { day.date },
                     set: { d in
                         let newDay = Day(date: d)
+                        guard newDay != day else { return }   // only real changes pin or resize
                         if start {
                             actions.plan.wrappedValue.setStart(id, newDay)
                         } else {
@@ -427,8 +491,18 @@ struct TaskTableRow: View {
                 .labelsHidden()
                 .datePickerStyle(.field)
                 .controlSize(.small)
-                .foregroundStyle(start && s.pushedByDependency ? Color.secondary : Color.primary)
-                .help(start && s.pushedByDependency ? "Start set by dependencies" : "")
+                .overlay(alignment: .trailing) {
+                    if start && s.pinned {
+                        Button { actions.plan.wrappedValue.unpin(id) } label: {
+                            Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: 12)
+                        .help(s.pushedByDependency
+                              ? "Pinned start date, but predecessors finish later. Click to unpin and follow them."
+                              : "Pinned: won't start before this date. Click to unpin and follow predecessors.")
+                    }
+                }
             }
         }
     }
@@ -495,6 +569,8 @@ struct CommitField: View {
     let value: String
     var alignment: TextAlignment = .leading
     var onFocus: () -> Void = {}
+    /// Completions offered as you type (e.g. owners already used in the plan).
+    var suggestions: [String] = []
     /// Applies the text and returns the value to display afterwards.
     let commit: (String) -> String
 
@@ -512,6 +588,20 @@ struct CommitField: View {
                 if f { onFocus() } else { text = commit(text) }
             }
             .onSubmit { text = commit(text) }
+            .textInputSuggestions {
+                ForEach(matches, id: \.self) { Text($0).textInputCompletion($0) }
+            }
+    }
+
+    private var matches: [String] {
+        guard focused, !text.isEmpty else { return [] }
+        return suggestions.filter { $0.localizedCaseInsensitiveHasPrefix(text) && $0 != text }
+    }
+}
+
+private extension String {
+    func localizedCaseInsensitiveHasPrefix(_ p: String) -> Bool {
+        range(of: p, options: [.caseInsensitive, .anchored]) != nil
     }
 }
 
@@ -526,14 +616,13 @@ final class FocusAwareTextField: NSTextField {
     }
 }
 
-/// An AppKit text field so Tab / Shift-Tab / Return / arrows can drive the outline.
+/// An AppKit text field so Return and the arrow keys can drive the outline.
 struct NameField: NSViewRepresentable {
     @Binding var text: String
     var isBold: Bool
     var wantsFocus: Bool
     var onFocus: () -> Void
     var onFocusGranted: () -> Void
-    var onTab: (_ shift: Bool) -> Void
     var onReturn: () -> Void
     var onArrow: (_ up: Bool) -> Void
 
@@ -597,8 +686,6 @@ struct NameField: NSViewRepresentable {
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
             switch sel {
-            case #selector(NSResponder.insertTab(_:)): parent.onTab(false); return true
-            case #selector(NSResponder.insertBacktab(_:)): parent.onTab(true); return true
             case #selector(NSResponder.insertNewline(_:)): parent.onReturn(); return true
             case #selector(NSResponder.moveUp(_:)): parent.onArrow(true); return true
             case #selector(NSResponder.moveDown(_:)): parent.onArrow(false); return true

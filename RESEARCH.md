@@ -83,6 +83,15 @@ not confirmed by the sources listed at the end.
 - Drag from one bar to another to link the two tasks.
 - Drag inside a bar from its left end to set % Complete.
 
+## Decision: keyboard mapping
+
+Planner follows Microsoft Project: **Tab / Shift-Tab move between fields in
+every column, including Task name**, and never indent. Indenting a task into a
+group is a deliberate act that justifies a modifier key. Planner uses the Mac
+outliner convention, **⌘] to indent and ⌘[ to outdent**, rather than Project's
+Windows keys (Alt+Shift+→/←). The literal Mac translation, ⌥⇧→/⌥⇧←, would clash
+with selecting text by word while a field is being edited.
+
 ## Where Planner falls short (as of this research)
 
 - **No cell grid.** The table is a set of separate text boxes and date
@@ -100,8 +109,8 @@ not confirmed by the sources listed at the end.
 ## Proposed improvements, in priority order
 
 1. **Cell grid:** arrow keys between cells, type to replace, F2 or
-   double-click to edit, Enter saves and moves down, Tab moves right (but
-   indents in the Task name column), Esc cancels, and a blank row at the
+   double-click to edit, Enter saves and moves down, Tab moves right in
+   every column, Esc cancels, and a blank row at the
    bottom for new tasks.
 2. **Dates typed as text:** accept entries like `23/12`, `23 Dec`, `mon`
    and `+3d`. Show an indicator when a start is pinned, and unpin it when the
