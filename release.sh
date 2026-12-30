@@ -30,7 +30,7 @@ fi
 
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-SIGNATURE=$(.build/artifacts/sparkle/Sparkle/bin/sign_update "$ZIP")
+SIGNATURE=$(.build/artifacts/sparkle/Sparkle/bin/sign_update --account planner "$ZIP")
 BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
 URL="https://github.com/$REPO/releases/download/v$VERSION/Planner-$VERSION.zip"
 

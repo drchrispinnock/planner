@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import Sparkle
 
 extension UTType {
-    static let plannerPlan = UTType(exportedAs: "local.planner.plan")
+    static let plannerPlan = UTType(exportedAs: "com.chrispinnock.planner.plan")
 }
 
 struct PlanDocument: FileDocument {

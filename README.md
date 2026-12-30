@@ -19,4 +19,4 @@ Planner checks `appcast.xml` on the `main` branch for updates. To cut a release,
     gh release create v0.2 build/Planner-0.2.zip --title "Planner 0.2" --notes "What changed"
     git commit -am "Release 0.2" && git push
 
-Updates are signed with the Sparkle EdDSA key in the login Keychain (`generate_keys -x <file>` to back it up).
+Updates are signed with the Sparkle EdDSA key in the login Keychain under the account `planner` (`generate_keys --account planner -x <file>` to back it up).

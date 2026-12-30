@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>Planner</string>
-    <key>CFBundleIdentifier</key><string>local.planner.Planner</string>
+    <key>CFBundleIdentifier</key><string>com.chrispinnock.planner</string>
     <key>CFBundleName</key><string>Planner</string>
     <key>CFBundleDisplayName</key><string>Planner</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -24,13 +24,13 @@
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>CFBundleTypeIconFile</key><string>AppIcon</string>
             <key>LSHandlerRank</key><string>Owner</string>
-            <key>LSItemContentTypes</key><array><string>local.planner.plan</string></array>
+            <key>LSItemContentTypes</key><array><string>com.chrispinnock.planner.plan</string></array>
         </dict>
     </array>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>
-            <key>UTTypeIdentifier</key><string>local.planner.plan</string>
+            <key>UTTypeIdentifier</key><string>com.chrispinnock.planner.plan</string>
             <key>UTTypeDescription</key><string>Planner Plan</string>
             <key>UTTypeIconFile</key><string>AppIcon</string>
             <key>UTTypeConformsTo</key><array><string>public.json</string></array>
