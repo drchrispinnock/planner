@@ -13,10 +13,18 @@ Vibe coded to my personal requirements, maybe it meets your personal requirement
 
 ## Releasing (Sparkle updates)
 
-Planner checks `appcast.xml` on the `main` branch for updates. To cut a release, commit your changes, then:
+Planner checks `appcast.xml` on the `main` branch for updates. To cut a release, commit **and push** your changes (the release tag is made from what is on GitHub), then:
 
-    ./release.sh 0.2 "What changed"     # NOTARY_PROFILE=<profile> to notarize as well
-    gh release create v0.2 build/Planner-0.2.zip --title "Planner 0.2" --notes "What changed"
-    git commit -am "Release 0.2" && git push
+    NOTARY_PROFILE=planner ./release.sh 0.3 "What changed"
+    gh release create v0.3 build/Planner-0.3.zip --title "Planner 0.3" --notes "What changed"
+    git commit -am "Release 0.3" && git push
 
-Updates are signed with the Sparkle EdDSA key in the login Keychain under the account `planner` (`generate_keys --account planner -x <file>` to back it up).
+Push the updated `appcast.xml` last, so the download exists before the feed offers it. GitHub caches the feed, so an update can take about 5 minutes to appear.
+
+This needs, in the login Keychain:
+
+- a Developer ID Application certificate
+- a notary profile named `planner` (`xcrun notarytool store-credentials planner`). Without `NOTARY_PROFILE`, notarization is skipped and Gatekeeper blocks downloaded copies.
+- the Sparkle EdDSA private key under the account `planner`. The tool is in `.build/artifacts/sparkle/Sparkle/bin`: `generate_keys --account planner -x <file>` backs the key up, `-f <file>` imports it, and `-p` prints the public key, which must match `SUPublicEDKey` in `Resources/Info.plist`.
+
+Keep a backup of the Sparkle key outside the repo. The bundle ID is `com.chrispinnock.planner`; don't change it now that releases are out.
